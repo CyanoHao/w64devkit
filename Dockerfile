@@ -318,6 +318,21 @@ RUN /dl/mingw/mingw-w64-crt/configure \
  && make -j$(nproc) \
  && make install
 
+COPY src/utf8-manifest.rc src/utf8-manifest.xml $PREFIX/src/
+RUN mkdir -p /utf8/utf8 /utf8/backup \
+ && $ARCH-windres -O coff -o /utf8/utf8-manifest.o \
+        $PREFIX/src/utf8-manifest.rc \
+ && $ARCH-gcc -r -o /utf8/utf8/crt2.o \
+        /bootstrap/lib/crt2.o /utf8/utf8-manifest.o \
+ && $ARCH-gcc -r -o /utf8/utf8/crt2u.o \
+        /bootstrap/lib/crt2u.o /utf8/utf8-manifest.o \
+ && cp /bootstrap/lib/crt2.o /bootstrap/lib/crt2u.o /utf8/backup \
+ && echo "utf8_restore() { \
+            cp /utf8/backup/*.o /bootstrap/lib/ ; \
+          } ; \
+          trap utf8_restore EXIT ; \
+          cp /utf8/utf8/*.o /bootstrap/lib/" >/utf8/with-utf8.sh
+
 WORKDIR /x-winpthreads
 RUN /dl/mingw/mingw-w64-libraries/winpthreads/configure \
         --prefix=/bootstrap \
@@ -337,7 +352,8 @@ RUN make -j$(nproc) \
 # Cross-compile GCC
 
 WORKDIR /binutils
-RUN /dl/binutils/configure \
+RUN . /utf8/with-utf8.sh \
+ && /dl/binutils/configure \
         --prefix=$PREFIX \
         --with-sysroot=$PREFIX \
         --host=$ARCH \
@@ -436,7 +452,8 @@ RUN /dl/mingw/mingw-w64-libraries/winpthreads/configure \
 
 WORKDIR /gcc
 COPY src/crossgcc-*.patch $PREFIX/src/
-RUN echo 'BEGIN {print "pecoff"}' \
+RUN . /utf8/with-utf8.sh \
+ && echo 'BEGIN {print "pecoff"}' \
          >/dl/gcc/libbacktrace/filetype.awk \
  && cat $PREFIX/src/crossgcc-*.patch | patch -d/dl/gcc -p1 \
  && /dl/gcc/configure \
@@ -462,6 +479,7 @@ RUN echo 'BEGIN {print "pecoff"}' \
         --disable-multilib \
         --disable-nls \
         --disable-win32-registry \
+        --disable-win32-utf8-manifest \
         --enable-mingw-wildcard \
         CFLAGS_FOR_TARGET="-O2" \
         CXXFLAGS_FOR_TARGET="-O2" \
@@ -574,7 +592,8 @@ RUN /dl/libiconv/configure \
 
 WORKDIR /gdb
 COPY src/gdb-*.patch $PREFIX/src/
-RUN cat $PREFIX/src/gdb-*.patch | patch -d/dl/gdb -p1 \
+RUN . /utf8/with-utf8.sh \
+ && cat $PREFIX/src/gdb-*.patch | patch -d/dl/gdb -p1 \
  && sed -i 's/quiet = 0/quiet = 1/' /dl/gdb/gdb/main.c \
  && /dl/gdb/configure \
         --host=$ARCH \
@@ -591,7 +610,8 @@ COPY --from=dl-make /dl/ /dl/
 
 WORKDIR /make
 COPY src/make-*.patch $PREFIX/src/
-RUN cat $PREFIX/src/make-*.patch | patch -d/dl/make -p1 \
+RUN . /utf8/with-utf8.sh \
+ && cat $PREFIX/src/make-*.patch | patch -d/dl/make -p1 \
  && /dl/make/configure \
         --host=$ARCH \
         --disable-nls \
