@@ -58,7 +58,8 @@ RUN sha256sum -c $PREFIX/src/SHA256SUMS \
  && tar xjf vim-$VIM_VERSION.tar.bz2
 COPY src/w64devkit.c src/w64devkit.ico src/libmemory.c src/libchkstk.S \
      src/alias.c src/debugbreak.c src/pkg-config.c src/vc++filt.c \
-     src/peports.c src/profile $PREFIX/src/
+     src/peports.c src/profile src/utf8-manifest.rc src/utf8-manifest.xml \
+     src/console-hack.c $PREFIX/src/
 
 ARG ARCH=x86_64-w64-mingw32
 
@@ -150,6 +151,22 @@ RUN /mingw-w64-v$MINGW_VERSION/mingw-w64-crt/configure \
  && make -j$(nproc) \
  && make install
 
+RUN mkdir -p /utf8/utf8 /utf8/backup \
+ && $ARCH-gcc -std=c11 -Os -c -o /utf8/console-hack.o \
+        $PREFIX/src/console-hack.c \
+ && $ARCH-windres -O coff -o /utf8/utf8-manifest.o \
+        $PREFIX/src/utf8-manifest.rc \
+ && $ARCH-gcc -r -o /utf8/utf8/crt2.o \
+        /bootstrap/lib/crt2.o /utf8/console-hack.o /utf8/utf8-manifest.o \
+ && $ARCH-gcc -r -o /utf8/utf8/crt2u.o \
+        /bootstrap/lib/crt2u.o /utf8/console-hack.o /utf8/utf8-manifest.o \
+ && cp /bootstrap/lib/crt2.o /bootstrap/lib/crt2u.o /utf8/backup \
+ && /bin/echo -e "#!/bin/bash\ncp /utf8/utf8/crt2{,u}.o /bootstrap/lib/" \
+        >/utf8/enable.sh \
+ && /bin/echo -e "#!/bin/bash\ncp /utf8/backup/crt2{,u}.o /bootstrap/lib/" \
+        >/utf8/disable.sh \
+ && chmod +x /utf8/enable.sh /utf8/disable.sh
+
 WORKDIR /x-winpthreads
 RUN /mingw-w64-v$MINGW_VERSION/mingw-w64-libraries/winpthreads/configure \
         --prefix=/bootstrap \
@@ -169,7 +186,8 @@ RUN make -j$(nproc) \
 # Cross-compile GCC
 
 WORKDIR /binutils
-RUN /binutils-$BINUTILS_VERSION/configure \
+RUN /utf8/enable.sh \
+ && /binutils-$BINUTILS_VERSION/configure \
         --prefix=$PREFIX \
         --with-sysroot=$PREFIX \
         --host=$ARCH \
@@ -180,7 +198,8 @@ RUN /binutils-$BINUTILS_VERSION/configure \
         LDFLAGS="-s" \
  && make MAKEINFO=true tooldir=$PREFIX -j$(nproc) \
  && make MAKEINFO=true tooldir=$PREFIX install \
- && rm $PREFIX/bin/elfedit.exe $PREFIX/bin/readelf.exe
+ && rm $PREFIX/bin/elfedit.exe $PREFIX/bin/readelf.exe \
+ && /utf8/disable.sh
 
 WORKDIR /gmp
 RUN /gmp-$GMP_VERSION/configure \
@@ -260,7 +279,8 @@ RUN /mingw-w64-v$MINGW_VERSION/mingw-w64-libraries/winpthreads/configure \
 
 WORKDIR /gcc
 COPY src/crossgcc-*.patch $PREFIX/src/
-RUN echo 'BEGIN {print "pecoff"}' \
+RUN /utf8/enable.sh \
+ && echo 'BEGIN {print "pecoff"}' \
          >/gcc-$GCC_VERSION/libbacktrace/filetype.awk \
  && cat $PREFIX/src/crossgcc-*.patch | patch -d/gcc-$GCC_VERSION -p1 \
  && /gcc-$GCC_VERSION/configure \
@@ -299,18 +319,24 @@ RUN echo 'BEGIN {print "pecoff"}' \
         -Os -fno-asynchronous-unwind-tables \
         -Wl,--gc-sections -s -nostdlib \
         -o $PREFIX/bin/c++.exe \
-        $PREFIX/src/alias.c -lkernel32
+        $PREFIX/src/alias.c /utf8/utf8-manifest.o -lkernel32 \
+ && /utf8/disable.sh
 
 # Create various tool aliases
+# Although the tools internally use UTF-16, the UTF-8 manifest is still required
+# for IDEs that inspect manifest to determine how to decode the output.
 RUN $ARCH-gcc -DEXE=gcc.exe -DCMD=cc \
         -Os -fno-asynchronous-unwind-tables -Wl,--gc-sections -s -nostdlib \
-        -o $PREFIX/bin/cc.exe $PREFIX/src/alias.c -lkernel32 \
+        -o $PREFIX/bin/cc.exe \
+        $PREFIX/src/alias.c /utf8/utf8-manifest.o -lkernel32 \
  && $ARCH-gcc -DEXE=gcc.exe -DCMD="cc -std=c99" \
         -Os -fno-asynchronous-unwind-tables -Wl,--gc-sections -s -nostdlib \
-        -o $PREFIX/bin/c99.exe $PREFIX/src/alias.c -lkernel32 \
+        -o $PREFIX/bin/c99.exe \
+        $PREFIX/src/alias.c /utf8/utf8-manifest.o -lkernel32 \
  && $ARCH-gcc -DEXE=gcc.exe -DCMD="cc -ansi" \
         -Os -fno-asynchronous-unwind-tables -Wl,--gc-sections -s -nostdlib \
-        -o $PREFIX/bin/c89.exe $PREFIX/src/alias.c -lkernel32 \
+        -o $PREFIX/bin/c89.exe \
+        $PREFIX/src/alias.c /utf8/utf8-manifest.o -lkernel32 \
  && printf '%s\n' addr2line ar as c++filt cpp dlltool dllwrap elfedit g++ \
       gcc gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gendef gfortran \
       ld nm objcopy objdump ranlib readelf size strings strip uuidgen widl \
@@ -319,19 +345,22 @@ RUN $ARCH-gcc -DEXE=gcc.exe -DCMD=cc \
           $ARCH-gcc -DEXE={}.exe -DCMD=$ARCH-{} \
             -Os -fno-asynchronous-unwind-tables \
             -Wl,--gc-sections -s -nostdlib \
-            -o $PREFIX/bin/$ARCH-{}.exe $PREFIX/src/alias.c -lkernel32
+            -o $PREFIX/bin/$ARCH-{}.exe \
+            $PREFIX/src/alias.c /utf8/utf8-manifest.o -lkernel32
 
 # Build some extra development tools
 
 WORKDIR /mingw-tools/gendef
 COPY src/gendef-silent.patch $PREFIX/src/
-RUN patch -d/mingw-w64-v$MINGW_VERSION -p1 <$PREFIX/src/gendef-silent.patch \
+RUN /utf8/enable.sh \
+ && patch -d/mingw-w64-v$MINGW_VERSION -p1 <$PREFIX/src/gendef-silent.patch \
  && /mingw-w64-v$MINGW_VERSION/mingw-w64-tools/gendef/configure \
         --host=$ARCH \
         CFLAGS="-Os" \
         LDFLAGS="-s" \
  && make -j$(nproc) \
- && cp gendef.exe $PREFIX/bin/
+ && cp gendef.exe $PREFIX/bin/ \
+ && /utf8/disable.sh
 
 WORKDIR /mingw-w64-v$MINGW_VERSION/mingw-w64-tools/widl
 COPY src/uuidgen.c $PREFIX/src/
@@ -378,7 +407,8 @@ RUN /libiconv-$LIBICONV_VERSION/configure \
 
 WORKDIR /gdb
 COPY src/gdb-*.patch $PREFIX/src/
-RUN cat $PREFIX/src/gdb-*.patch | patch -d/gdb-$GDB_VERSION -p1 \
+RUN /utf8/enable.sh \
+ && cat $PREFIX/src/gdb-*.patch | patch -d/gdb-$GDB_VERSION -p1 \
  && sed -i 's/quiet = 0/quiet = 1/' /gdb-$GDB_VERSION/gdb/main.c \
  && /gdb-$GDB_VERSION/configure \
         --host=$ARCH \
@@ -387,11 +417,13 @@ RUN cat $PREFIX/src/gdb-*.patch | patch -d/gdb-$GDB_VERSION -p1 \
         CXXFLAGS="-Os -D__MINGW_USE_VC2005_COMPAT -DPDC_WIDE -I/deps/include" \
         LDFLAGS="-s -L/deps/lib" \
  && make MAKEINFO=true -j$(nproc) \
- && cp gdb/.libs/gdb.exe gdbserver/gdbserver.exe $PREFIX/bin/
+ && cp gdb/.libs/gdb.exe gdbserver/gdbserver.exe $PREFIX/bin/ \
+ && /utf8/disable.sh
 
 WORKDIR /make
 COPY src/make-*.patch $PREFIX/src/
-RUN cat $PREFIX/src/make-*.patch | patch -d/make-$MAKE_VERSION -p1 \
+RUN /utf8/enable.sh \
+ && cat $PREFIX/src/make-*.patch | patch -d/make-$MAKE_VERSION -p1 \
  && /make-$MAKE_VERSION/configure \
         --host=$ARCH \
         --disable-nls \
@@ -402,7 +434,9 @@ RUN cat $PREFIX/src/make-*.patch | patch -d/make-$MAKE_VERSION -p1 \
  && $ARCH-gcc -DEXE=make.exe -DCMD=make \
         -Os -fno-asynchronous-unwind-tables \
         -Wl,--gc-sections -s -nostdlib \
-        -o $PREFIX/bin/mingw32-make.exe $PREFIX/src/alias.c -lkernel32
+        -o $PREFIX/bin/mingw32-make.exe \
+        $PREFIX/src/alias.c /utf8/utf8-manifest.o -lkernel32 \
+ && /utf8/disable.sh
 
 WORKDIR /busybox-w32
 COPY src/busybox-* $PREFIX/src/
